@@ -12,8 +12,8 @@ const LD_PAGE = `<html><head><script type="application/ld+json">${JSON.stringify
   '@context': 'https://schema.org',
   '@type': 'Recipe',
   name: 'Lemon Pasta',
-  recipeIngredient: ['200 g spaghetti', '1 lemon'],
-  recipeInstructions: [{ '@type': 'HowToStep', text: 'Boil the pasta.' }, { '@type': 'HowToStep', text: 'Toss with lemon.' }],
+  recipeIngredient: ['200 g spaghetti<br>1 lemon'],
+  recipeInstructions: [{ '@type': 'HowToStep', text: 'Boil the pasta.\nToss with lemon.' }],
 })}</script></head><body>hi</body></html>`;
 
 const BLOG_PAGE = `<html><body><h1>My soup</h1><p>${'Here is a long story about soup and my grandmother. '.repeat(5)}</p></body></html>`;
@@ -41,7 +41,9 @@ test('a page with structured data is saved without any model call', async () => 
   assert.equal(out.recipe.addedBy, 'Sam');
   assert.equal(chat.calls.length, 0, 'the free path never spends a model call');
   assert.deepEqual(await kv.lrange('recipe_ids', 0, -1), [out.recipe.id], 'listed');
-  assert.ok(await kv.get(`recipe:${out.recipe.id}`), 'stored');
+  const stored = await kv.get(`recipe:${out.recipe.id}`);
+  assert.deepEqual(stored.ingredients, ['200 g spaghetti', '1 lemon']);
+  assert.deepEqual(stored.instructions, ['Boil the pasta.', 'Toss with lemon.']);
 });
 
 test('a plain blog page goes to the model, and the budget hook runs first', async () => {
@@ -58,6 +60,18 @@ test('a plain blog page goes to the model, and the budget hook runs first', asyn
   });
   assert.equal(out.ok, true);
   assert.deepEqual(order, ['budget', 'chat'], 'the budget is checked before the model is called');
+});
+
+test('the fallback keeps page list boundaries and saves packed model output as separate items', async () => {
+  const kv = createFakeKv();
+  const html = '<h1>Stock</h1><ul><li>1 onion</li><li>4 cups water</li></ul><p>Chop the onion.</p><p>Simmer for an hour.</p>';
+  const chat = aiReturning({ title: 'Stock', ingredients: ['1 onion\n4 cups water'], instructions: '1. Chop the onion. 2. Simmer for an hour.' });
+  const out = await importRecipeFromUrl({ kv, url: 'https://example.com/stock', fetchText: page(html), chat, findImage: noImage });
+  assert.equal(out.ok, true);
+  assert.match(chat.calls[0].messages[0].content, /1 onion\n4 cups water/);
+  const stored = await kv.get(`recipe:${out.recipe.id}`);
+  assert.deepEqual(stored.ingredients, ['1 onion', '4 cups water']);
+  assert.deepEqual(stored.instructions, ['Chop the onion.', 'Simmer for an hour.']);
 });
 
 test('when the budget hook refuses, no model call is made and nothing is saved', async () => {

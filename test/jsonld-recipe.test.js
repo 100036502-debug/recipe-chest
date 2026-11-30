@@ -59,6 +59,20 @@ test('extractRecipeFromJsonLd finds a Recipe in @graph and arrays, decodes entit
   assert.deepEqual(r.instructions, ['Heat it up']);
 });
 
+test('packed lists are split before markup stripping and per-item truncation', () => {
+  const long = 'x'.repeat(1200);
+  const r = recipeFromJsonLd({
+    name: 'Soup',
+    recipeIngredient: `${long}&lt;br/&gt;&bull; 1.5 cups stock &bull; 1 onion, diced`,
+    recipeInstructions: [{ '@type': 'HowToSection', itemListElement: [
+      { text: '<ol><li>Chop <b>finely</b>.</li><li>Simmer. Stir occasionally.</li></ol>' },
+      '1. Season 2. Serve',
+    ] }],
+  });
+  assert.deepEqual(r.ingredients, [long.slice(0, 1000), '1.5 cups stock', '1 onion, diced']);
+  assert.deepEqual(r.instructions, ['Chop finely.', 'Simmer. Stir occasionally.', 'Season', 'Serve']);
+});
+
 test('extractRecipeFromJsonLd ignores pages without a usable Recipe', () => {
   assert.equal(extractRecipeFromJsonLd('<script type="application/ld+json">{"@type":"Product","name":"Thing"}</script>'), null);
   assert.equal(extractRecipeFromJsonLd('<script type="application/ld+json">not json</script>'), null);
