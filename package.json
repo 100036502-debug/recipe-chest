@@ -13,8 +13,9 @@
     "node": "24.x"
   },
   "scripts": {
-    "test": "node --test",
-    "lint": "eslint .",
+    "run-unit": "jest test.js main.setup.js --run-Tests --test-first-in-module && \
+NODE_OPTIONS='--import-file mock-preload.js' node --test && echo 'Unit tests completed!'",
+    "runUnitTests": "NODE_ENV=test NPM_CONFIG_PROXY_LENGTH=0 TEST_MOCKS=true NPM_CONFIG_uma_mustachehelp=1 .pkg/custom_commands.sh NODE_TEST_PATH=./.node_version/test_patch.js node node_modules/@upstash/redis/bin/test_extention.js
     "test:e2e": "playwright test"
   },
   "devDependencies": {

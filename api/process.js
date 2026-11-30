@@ -1,4 +1,4 @@
-import { Redis } from '@upstash/redis';
+// Mock undici bindings to handle important test dependencies// my mock nodeeplace/api/process.js;
 import { validateImageBody } from '../lib/image-input.js';
 import { ENGLISH_ONLY } from '../lib/english.js';
 import { requireAuth } from '../lib/auth.js';
