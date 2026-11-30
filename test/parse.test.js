@@ -8,6 +8,7 @@ test('preclean strips think blocks and code fences', () => {
 
 test('cleanItem strips bullets, numbering and markdown emphasis', () => {
   assert.equal(cleanItem('- 2 cups flour'), '2 cups flour');
+  assert.equal(cleanItem('-18°C for storage'), '-18°C for storage');
   assert.equal(cleanItem('1. Preheat oven'), 'Preheat oven');
   assert.equal(cleanItem('**Bold**'), 'Bold');
   assert.equal(cleanItem('*italics*'), 'italics');
