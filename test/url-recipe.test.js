@@ -13,7 +13,7 @@ const LD_PAGE = `<html><head><script type="application/ld+json">${JSON.stringify
   '@type': 'Recipe',
   name: 'Lemon Pasta',
   recipeIngredient: ['200 g spaghetti<br>1 lemon'],
-  recipeInstructions: [{ '@type': 'HowToStep', text: 'Boil the pasta.\nToss with lemon.' }],
+  recipeInstructions: [{ '@type': 'HowToStep', text: 'Boil the pasta in salted water until al dente, reserve pasta water, and toss with lemon juice.' }],
 })}</script></head><body>hi</body></html>`;
 
 const BLOG_PAGE = `<html><body><h1>My soup</h1><p>${'Here is a long story about soup and my grandmother. '.repeat(5)}</p></body></html>`;
@@ -28,9 +28,17 @@ function aiReturning(obj) {
   return fn;
 }
 
-test('a page with structured data is saved without any model call', async () => {
+test('a page with structured data calls the model to separate steps and saves its decisions', async () => {
   const kv = createFakeKv();
-  const chat = aiReturning({});
+  const chat = aiReturning({
+    title: 'Lemon Pasta',
+    ingredients: ['200 g spaghetti', '1 lemon'],
+    instructions: [
+      'Boil the pasta in salted water until al dente.',
+      'Reserve a splash of pasta water and drain.',
+      'Toss the hot pasta with lemon juice and pasta water.',
+    ],
+  });
   const out = await importRecipeFromUrl({
     kv, url: 'https://example.com/pasta', addedBy: 'Sam',
     fetchText: page(LD_PAGE), chat, findImage: noImage,
@@ -39,11 +47,16 @@ test('a page with structured data is saved without any model call', async () => 
   assert.equal(out.recipe.title, 'Lemon Pasta');
   assert.equal(out.recipe.sourceUrl, 'https://example.com/pasta');
   assert.equal(out.recipe.addedBy, 'Sam');
-  assert.equal(chat.calls.length, 0, 'the free path never spends a model call');
+  assert.equal(chat.calls.length, 1, 'structured data still goes through Groq so Groq splits the steps');
+  assert.match(chat.calls[0].messages[0].content, /WEBPAGE RECIPE DATA/);
   assert.deepEqual(await kv.lrange('recipe_ids', 0, -1), [out.recipe.id], 'listed');
   const stored = await kv.get(`recipe:${out.recipe.id}`);
   assert.deepEqual(stored.ingredients, ['200 g spaghetti', '1 lemon']);
-  assert.deepEqual(stored.instructions, ['Boil the pasta.', 'Toss with lemon.']);
+  assert.deepEqual(stored.instructions, [
+    'Boil the pasta in salted water until al dente.',
+    'Reserve a splash of pasta water and drain.',
+    'Toss the hot pasta with lemon juice and pasta water.',
+  ]);
 });
 
 test('a plain blog page goes to the model, and the budget hook runs first', async () => {
@@ -62,16 +75,20 @@ test('a plain blog page goes to the model, and the budget hook runs first', asyn
   assert.deepEqual(order, ['budget', 'chat'], 'the budget is checked before the model is called');
 });
 
-test('the fallback keeps page list boundaries and saves packed model output as separate items', async () => {
+test('the fallback keeps page list boundaries and saves the exact steps the model chose', async () => {
   const kv = createFakeKv();
-  const html = '<h1>Stock</h1><ul><li>1 onion</li><li>4 cups water</li></ul><p>Chop the onion.</p><p>Simmer for an hour.</p>';
-  const chat = aiReturning({ title: 'Stock', ingredients: ['1 onion\n4 cups water'], instructions: '1. Chop the onion. 2. Simmer for an hour.' });
+  const html = '<h1>Stock</h1><ul><li>1 onion</li><li>4 cups water</li></ul><p>Chop the onion and simmer for an hour.</p>';
+  const chat = aiReturning({
+    title: 'Stock',
+    ingredients: ['1 onion\n4 cups water'],
+    instructions: ['Chop the onion.', 'Simmer in water for an hour • skimming as needed.'],
+  });
   const out = await importRecipeFromUrl({ kv, url: 'https://example.com/stock', fetchText: page(html), chat, findImage: noImage });
   assert.equal(out.ok, true);
   assert.match(chat.calls[0].messages[0].content, /1 onion\n4 cups water/);
   const stored = await kv.get(`recipe:${out.recipe.id}`);
   assert.deepEqual(stored.ingredients, ['1 onion', '4 cups water']);
-  assert.deepEqual(stored.instructions, ['Chop the onion.', 'Simmer for an hour.']);
+  assert.deepEqual(stored.instructions, ['Chop the onion.', 'Simmer in water for an hour • skimming as needed.']);
 });
 
 test('when the budget hook refuses, no model call is made and nothing is saved', async () => {
@@ -87,15 +104,20 @@ test('when the budget hook refuses, no model call is made and nothing is saved',
   assert.deepEqual(await kv.lrange('recipe_ids', 0, -1), []);
 });
 
-test('the budget hook is not consulted when structured data made the model unnecessary', async () => {
+test('the budget hook runs before the model call on structured-data pages too', async () => {
   const kv = createFakeKv();
   let asked = 0;
+  const chat = aiReturning({
+    title: 'Lemon Pasta',
+    ingredients: ['200 g spaghetti', '1 lemon'],
+    instructions: ['Boil the pasta.', 'Toss with lemon.'],
+  });
   const out = await importRecipeFromUrl({
-    kv, url: 'https://example.com/pasta', fetchText: page(LD_PAGE), chat: aiReturning({}), findImage: noImage,
+    kv, url: 'https://example.com/pasta', fetchText: page(LD_PAGE), chat, findImage: noImage,
     beforeAi: async () => { asked += 1; return true; },
   });
   assert.equal(out.ok, true);
-  assert.equal(asked, 0, 'a free import costs nothing against the daily limit');
+  assert.equal(asked, 1, 'every URL import spends one model call so Groq can separate steps');
 });
 
 test('bad addresses are refused before any fetch', async () => {
@@ -182,7 +204,12 @@ test('markup in a page is stripped before it is stored', async () => {
     '@type': 'Recipe', name: 'Soup <img src=x onerror=alert(1)>',
     recipeIngredient: ['1 <b>onion</b>'], recipeInstructions: ['Chop <script>bad()<\\/script> it'],
   }).replace(/<\/script>/g, '<\\/script>')}</script>`;
-  const out = await importRecipeFromUrl({ kv, url: 'https://example.com/s', fetchText: page(html), chat: aiReturning({}), findImage: noImage });
+  const chat = aiReturning({
+    title: 'Soup <img src=x onerror=alert(1)>',
+    ingredients: ['1 <b>onion</b>'],
+    instructions: ['Chop <script>bad()</script> it'],
+  });
+  const out = await importRecipeFromUrl({ kv, url: 'https://example.com/s', fetchText: page(html), chat, findImage: noImage });
   assert.equal(out.ok, true);
   const stored = JSON.stringify(await kv.get(`recipe:${out.recipe.id}`));
   assert.ok(!/<img|<script|onerror/i.test(stored), 'no markup reaches storage');

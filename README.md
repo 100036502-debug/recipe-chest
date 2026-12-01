@@ -10,7 +10,7 @@ with your last saved recipes).
 
 - Photo import: drop images, the vision model extracts the recipe (duplicates are detected).
 - PDF import: upload recipe PDFs (max 3 MB) or email them in.
-- URL import: reads schema.org JSON-LD first, falls back to the AI.
+- URL import: reads schema.org JSON-LD or webpage text and sends it through Groq so the AI separates the steps cleanly.
 - Gmail import: send an email with the import label; the recipe lands in the chest and
   you get a confirmation reply (see "Apps Script setup").
 - User photos of the finished dish with optional credit, cook mode, shopping list,

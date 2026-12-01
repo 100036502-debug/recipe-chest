@@ -2,7 +2,10 @@
 // Same duplicate detection, photo lookup and storage as api/process.js.
 import { parsePdfText, PdfUnreadable } from '../lib/pdf-text.js';
 import { requireAuth } from '../lib/auth.js';
-import { findDuplicate, isUsableRecipe, cleanTags, normalizeMealType, normalizeIncomingRecipe, ingredientToText } from '../lib/recipes.js';
+import {
+  findDuplicate, isUsableRecipe, cleanTags, normalizeMealType,
+  normalizeIncomingRecipe, cleanIngredientList, cleanInstructionList,
+} from '../lib/recipes.js';
 import { findDishImage } from '../lib/image.js';
 import { rateLimited } from '../lib/rate-limit.js';
 import { getKv } from '../lib/redis.js';
@@ -11,8 +14,15 @@ import { recipeFromPdfText } from '../lib/pdf-recipe.js';
 import { saveRecipeRecord } from '../lib/save-recipe.js';
 import { listRecipeId } from '../lib/recipe-index.js';
 
-// The app's single Redis client, not a second connection of our own.
-const kv = getKv();
+let storeOverride = null;
+let pdfDeps = {};
+
+export function __setPdfDepsForTests({ store, parseText, chat, findImage } = {}) {
+  storeOverride = store || null;
+  pdfDeps = { parseText, chat, findImage };
+}
+
+function store() { return storeOverride || getKv(); }
 
 export const config = {
   // Vercel caps request bodies at ~4.5 MB regardless of this setting,
@@ -28,6 +38,7 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
   if (!(await requireAuth(req, res))) return;
 
+  const kv = store();
   if (await rateLimited(kv, req, 'process', 60)) {
     res.setHeader('Retry-After', '3600');
     return res.status(429).json({ error: 'Too many imports this hour. Try again later.' });
@@ -45,12 +56,15 @@ export default async function handler(req, res) {
   }
 
   try {
-    const text = await parsePdfText(buffer);
+    const parseFn = pdfDeps.parseText || parsePdfText;
+    const text = await parseFn(buffer);
     if (text.length < 50) {
       return res.status(400).json({ error: 'That PDF has almost no readable text (it may be a scan). Copy the recipe text instead.' });
     }
 
-    const recipe = normalizeIncomingRecipe(await recipeFromPdfText(text));
+    const recipe = normalizeIncomingRecipe(
+      await recipeFromPdfText(text, pdfDeps.chat ? { chat: pdfDeps.chat } : {})
+    );
     if (recipe && recipe.error) {
       return res.status(400).json({ error: recipe.error });
     }
@@ -62,9 +76,10 @@ export default async function handler(req, res) {
     // skipDuplicateCheck: true saves a new copy even when a match exists
     // (the client's "Save a copy" on an already-in-your-chest queue row).
     const skipDup = skipDuplicateCheck === true;
+    const findImg = pdfDeps.findImage || findDishImage;
     const [dup, image] = await Promise.all([
       skipDup ? null : findDuplicate(kv, { title: recipe.title }),
-      findDishImage(recipe.title, { kv }),
+      findImg(recipe.title, { kv }),
     ]);
 
     if (dup) {
@@ -79,8 +94,8 @@ export default async function handler(req, res) {
       id,
       title: String(recipe.title).slice(0, 200),
       description: String(recipe.description || '').slice(0, 500),
-      ingredients: (Array.isArray(recipe.ingredients) ? recipe.ingredients : []).slice(0, 60).map(ingredientToText),
-      instructions: (Array.isArray(recipe.instructions) ? recipe.instructions : []).slice(0, 60).map(String),
+      ingredients: cleanIngredientList(recipe.ingredients),
+      instructions: cleanInstructionList(recipe.instructions),
       prepTime: String(recipe.prepTime || '').slice(0, 40),
       cookTime: String(recipe.cookTime || '').slice(0, 40),
       servings: String(recipe.servings || '').slice(0, 40),
