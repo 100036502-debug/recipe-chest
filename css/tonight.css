@@ -972,10 +972,9 @@ a.meta-link:hover { text-decoration: underline; }
 .ing-list li:last-child { border-bottom: 0; }
 .ing-list input[type=checkbox] { accent-color: var(--t-accent); }
 .step-list { list-style: none; counter-reset: step; display: flex; flex-direction: column; gap: 16px; max-width: 65ch; margin: 0 0 16px; padding: 0; }
-.step-list li { display: flex; gap: 14px; font-size: 16px; line-height: 1.6; color: var(--t-text); }
+.step-list li { counter-increment: step; display: flex; gap: 14px; font-size: 16px; line-height: 1.6; color: var(--t-text); }
 .step-list li::before {
   content: counter(step);
-  counter-increment: step;
   flex: none;
   width: 28px;
   height: 28px;
