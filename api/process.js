@@ -1,20 +1,29 @@
 import { Redis } from '@upstash/redis';
 import { validateImageBody } from '../lib/image-input.js';
 import { ENGLISH_ONLY } from '../lib/english.js';
+import { STEP_PROMPT } from '../lib/steps.js';
 import { requireAuth } from '../lib/auth.js';
 import { groqChat, GROQ_VISION_MODEL } from '../lib/groq.js';
 import { findDishImage } from '../lib/image.js';
 import { findDuplicate, isUsableRecipe } from '../lib/recipes.js';
-import { parseAiOutput } from '../lib/parse.js';
+import { parseAiOutput, tryParseJson } from '../lib/parse.js';
 import { rateLimited } from '../lib/rate-limit.js';
 import { sendServerError } from '../lib/http.js';
 import { saveRecipeRecord } from '../lib/save-recipe.js';
 import { listRecipeId } from '../lib/recipe-index.js';
 
-const kv = new Redis({
+let kv = new Redis({
   url: process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL,
   token: process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN,
 });
+let chatImpl = groqChat;
+let findImageImpl = findDishImage;
+
+export function __setProcessDepsForTests({ store, chat, findImage } = {}) {
+  if (store) kv = store;
+  chatImpl = chat || groqChat;
+  findImageImpl = findImage || findDishImage;
+}
 
 export const config = {
   api: { bodyParser: { sizeLimit: '10mb' } },
@@ -40,52 +49,31 @@ export default async function handler(req, res) {
 
   if (!process.env.GROQ_API_KEY) return res.status(500).json({ error: 'Groq API key not configured' });
 
-  const prompt = `${ENGLISH_ONLY}\n\nRead the recipe from the attached image. Output using EXACTLY this delimiter format. Nothing else — no reasoning, no commentary, no markdown.
+  const prompt = `${ENGLISH_ONLY}\n\n${STEP_PROMPT}\n\nRead the recipe from the attached image(s). Return ONLY a JSON object (no markdown, no reasoning, no commentary) with these keys:
+{
+  "title": "...",
+  "description": "one short sentence",
+  "prepTime": "...",
+  "cookTime": "...",
+  "servings": "...",
+  "mealType": "breakfast | lunch | dinner | dessert | snack | drink",
+  "tags": ["..."],
+  "ingredients": ["..."],
+  "instructions": ["..."],
+  "notes": "..."
+}
 
-===TITLE===
-<recipe name>
-
-===DESCRIPTION===
-<one short sentence>
-
-===PREP_TIME===
-<time or blank>
-
-===COOK_TIME===
-<time or blank>
-
-===SERVINGS===
-<number or blank>
-
-===MEAL_TYPE===
-<one of: breakfast, lunch, dinner, dessert, snack, drink>
-
-===TAGS===
-<comma-separated keywords, 2-5 items>
-
-===INGREDIENTS===
-<one ingredient per line, no bullet points>
-
-===INSTRUCTIONS===
-<one step per line, no numbering>
-
-===NOTES===
-<optional, or blank>
-
-IMPORTANT RULES:
-- Each ingredient must be on its OWN line.
-- Each instruction step must be on its OWN line.
-- Do NOT combine multiple ingredients onto one line.
-- Do NOT combine multiple steps onto one line.
-
-If there is no recipe in the image, output exactly: NO_RECIPE`;
+Rules:
+- Put one ingredient per string in "ingredients" (no bullet points).
+- Put one logical cooking step per string in "instructions", separated as you decide.
+- If there is no recipe in the image, return {"error": "no recipe found"}.`;
 
   const multiNote = images.length > 1
     ? '\n\nThe images are consecutive parts (pages or sides) of ONE recipe. Combine them into a single recipe in the correct order; never repeat ingredients or steps.'
     : '';
 
   try {
-    const raw = await groqChat({
+    const raw = await chatImpl({
       messages: [{
         role: 'user',
         content: [
@@ -95,6 +83,7 @@ If there is no recipe in the image, output exactly: NO_RECIPE`;
       }],
       temperature: 0.1,
       maxTokens: 3500,
+      json: true,
       model: GROQ_VISION_MODEL,
       reasoningEffort: 'none',
     });
@@ -105,7 +94,8 @@ If there is no recipe in the image, output exactly: NO_RECIPE`;
       console.log('=== END ===');
     }
 
-    if (/^\s*NO_RECIPE\s*$/im.test(raw)) {
+    const parsedJson = tryParseJson(raw);
+    if (/^\s*NO_RECIPE\s*$/im.test(raw) || (parsedJson && parsedJson.error)) {
       return res.status(400).json({ error: 'No recipe detected in that image.' });
     }
 
@@ -126,7 +116,7 @@ If there is no recipe in the image, output exactly: NO_RECIPE`;
     const skipDup = skipDuplicateCheck === true;
     const [dup, image] = await Promise.all([
       skipDup ? null : findDuplicate(kv, { title: recipe.title }),
-      findDishImage(recipe.title, { kv }),
+      findImageImpl(recipe.title, { kv }),
     ]);
 
     if (dup) {

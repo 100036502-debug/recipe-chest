@@ -41,7 +41,11 @@ function setup({ pages = {}, ai } = {}) {
       },
       chat: async (options) => {
         chatCalls.push(options);
-        return ai ? JSON.stringify(ai) : JSON.stringify({ error: 'no recipe found' });
+        if (ai) return JSON.stringify(ai);
+        const content = String(options && options.messages && options.messages[0] && options.messages[0].content || '');
+        const match = content.match(/WEBPAGE RECIPE DATA:\n([\s\S]+)$/);
+        if (match) return match[1].trim();
+        return JSON.stringify({ error: 'no recipe found' });
       },
       findImage: async () => null,
     },
@@ -74,9 +78,10 @@ test('an email that is only a link saves that page into the chest', async () => 
 });
 
 test('a link-only mail never asks a model to invent a recipe from "check this out"', async () => {
-  const { kv, chatCalls } = setup({ pages: { 'https://example.com/lemon-pasta': LD('Lemon Pasta') }, ai: { title: 'Invented', ingredients: ['x'], instructions: ['y'] } });
+  const { kv, chatCalls } = setup({ pages: { 'https://example.com/lemon-pasta': LD('Lemon Pasta') } });
   await send({ text: 'Check this out!\nhttps://example.com/lemon-pasta' });
-  assert.equal(chatCalls.length, 0, 'structured data page: no model call at all');
+  assert.equal(chatCalls.length, 1, 'only the linked page goes to Groq; never the email wrapper text');
+  assert.match(chatCalls[0].messages[0].content, /WEBPAGE RECIPE DATA/);
   const titles = [];
   for (const id of await kv.lrange('recipe_ids', 0, -1)) titles.push((await kv.get(`recipe:${id}`)).title);
   assert.deepEqual(titles, ['Lemon Pasta']);
@@ -196,11 +201,11 @@ test('the daily budget stops link imports that need a model, and says so', async
   }
 });
 
-test('structured-data pages are free, so they do not use up the day', async () => {
+test('each linked structured-data page spends one AI call so Groq splits the steps', async () => {
   const { kv } = setup({ pages: { 'https://a.example.com/r': LD('A'), 'https://b.example.com/r': LD('B'), 'https://c.example.com/r': LD('C') } });
   await send({ text: 'https://a.example.com/r https://b.example.com/r https://c.example.com/r' });
   const day = new Date().toISOString().slice(0, 10);
-  assert.equal(Number(await kv.get(`email_import_daily:${day}`)) || 0, 0, 'no AI calls were spent');
+  assert.equal(Number(await kv.get(`email_import_daily:${day}`)) || 0, 3, 'one Groq call per linked recipe');
 });
 
 test('the secret is still required, and a bad payload is still not a crash', async () => {
